@@ -1,4 +1,4 @@
-.TH "ANI-CLI-MX" "1" "September 2026" "ani-cli-mx 3.0.6" "User Commands"
+.TH "ANI-CLI-MX" "1" "October 2026" "ani-cli-mx 3.1.0" "User Commands"
 .SH NAME
 ani-cli-mx \- watch anime, movies, series, and doramas from the command line
 .SH SYNOPSIS
@@ -7,7 +7,7 @@ ani-cli-mx \- watch anime, movies, series, and doramas from the command line
 .SH DESCRIPTION
 A shell script to browse and search anime, movies, series, and doramas from the command-line.
 .PP
-When started without a title, ani-cli-mx opens a home menu for searching, continuing from history, or exiting. Buscar opens a submenu for Anime, Películas, Series, and Doramas before showing the matching search input. Continue Watching preserves the provider and media type. In fzf, Escape returns one level and Ctrl-C exits the application.
+When started without a title, ani-cli-mx opens a home menu for searching, continuing from history, or exiting. Buscar opens a submenu for Anime, Películas, Series, Doramas, and Todo before showing the matching search input. Continue Watching preserves the provider and media type. In fzf, Escape returns one level and Ctrl-C exits the application.
 .PD 0
 .P
 .PD
@@ -15,17 +15,17 @@ Anime searches list AnimeAV1, JKAnime, AniDB, and AnimeX in that order. AnimeX d
 .PD 0
 .P
 .PD
-\f[B]ani-cli-mx\f[R] without options defaults to iina on macOS, flatpak mpv on Steamdeck, mpv apk on android, vlc on iOS and mpv media player everywhere else.
+\f[B]ani-cli-mx\f[R] without options defaults to mpv on macOS (IINA when mpv is not installed), flatpak mpv on Steamdeck, mpv apk on android, vlc on iOS and mpv media player everywhere else. With \fB--terminal\fR, mpv draws the video inside the terminal instead of opening a window.
 .SH DEPENDENCIES
 .PP
-The required command-line tools are curl, sed, grep, awk, fzf, and a supported media player. PelisPlusHD playback also requires openssl, od, and dd. Native Windows installations use a PowerShell launcher with Git for Windows as the Bash runtime. Scoop declares the required dependencies. Git must be installed before adding the Scoop buckets because buckets are Git repositories.
+The required command-line tools are curl, sed, grep, awk, fzf, and a supported media player. PelisPlusHD playback also requires openssl, od, and dd. On macOS the stock BSD utilities, LibreSSL, and Bash 3.2 as /bin/sh are supported; install fzf and mpv with Homebrew. GNU timeout is used when available and replaced by a built-in fallback otherwise. Native Windows installations use a PowerShell launcher with Git for Windows as the Bash runtime. Scoop declares the required dependencies. Git must be installed before adding the Scoop buckets because buckets are Git repositories.
 .PP
 aria2, ffmpeg, and yt-dlp are optional download tools. VLC is an optional alternate media player.
 curl-impersonate is optional but required for AniDB because AniDB currently rejects regular curl through Cloudflare.
 .SH OPTIONS
 .TP
-\fB\-t | --type\fR \fI\,<anime|movie|series|dorama>\/\fR
-Select the content type. This option is required when a search title is supplied directly on the command line.
+\fB\-t | --type\fR \fI\,<anime|movie|series|dorama|all>\/\fR
+Select the content type. This option is required when a search title is supplied directly on the command line. all (or todo) searches anime and PelisPlusHD together; PelisPlusHD doramas are listed as series in that combined search.
 .TP
 \fB\-e | --episode | -r | --range\fR \fI\,<episode>\/\fR
 Specify the episode numbers to watch. PelisPlusHD series and doramas use tokens such as s1e1. Movies do not accept episodic controls.
@@ -94,6 +94,9 @@ Use ani-skip to skip the intro of the episode (mpv only)
 \fB\--no-detach\fR
 Don't detach the player (useful for in-terminal playback, mpv only)
 .TP
+\fB\--terminal\fR
+Play the video inside the current terminal with mpv. kitty, Ghostty, and WezTerm use the kitty graphics protocol; other terminals use mpv's tct color-block output, with 256 colors unless COLORTERM is truecolor or 24bit. Inside tmux, kitty graphics require allow-passthrough. The player runs attached, so q returns to the playback menu. With continuous mode, the next episode starts automatically only after the current one reaches its end.
+.TP
 \fB\--exit-after-play\fR
 Exit the player, and return the player exit code (useful for non interactive scenarios, mpv only)
 .TP
@@ -106,7 +109,7 @@ ENVIRONMENT VARIABLES
 ani-cli-mx uses environment variables to control unstable/untested and niche features in addition to everything that has an option. Command-line options take precedence over env vars. Note that these are all subject to change.
 .TP
 \fBANI_CLI_MEDIA_TYPE\fR
-Default content type for direct or prompted searches: anime, movie, series, or dorama.
+Default content type for direct or prompted searches: anime, movie, series, dorama, or all.
 .TP
 \fBANI_CLI_PELISPLUS_LANGUAGE\fR
 Preferred PelisPlusHD language code. Supported priorities are LAT, ESP, and SUB; the default is LAT with fallback to another available entry.
@@ -164,6 +167,12 @@ Controls if ani-skip is used to skip intros (works with mpv only). Can be 0 (dis
 .TP
 \fBANI_CLI_NO_DETACH\fR
 Controls if mpv is detached from the main process for playback, which can be useful for use with terminal renderers such as kitty. (works with mpv only). Can be 0 (disabled) or 1 (enabled). Default is 0.
+.TP
+\fBANI_CLI_TERMINAL\fR
+Plays inside the terminal like \fB--terminal\fR. Can be 0 (disabled) or 1 (enabled). Default is 0.
+.TP
+\fBANI_CLI_TERMINAL_VO\fR
+Selects the mpv terminal video output used by \fB--terminal\fR. Can be auto, kitty, tct, or sixel (when the installed mpv provides it). Default is auto.
 .TP
 \fBANI_CLI_SKIP_TITLE\fR
 Overrides the anime title to query for skip times. Can be any string value. Default is empty, resolving to the anime title as given by ani-cli-mx.

@@ -1,6 +1,6 @@
 #!/bin/sh
 
-version_number="3.0.6"
+version_number="3.1.0"
 app_name="${ANI_CLI_NAME:-${0##*/}}"
 log_tag="${ANI_CLI_LOG_TAG:-$app_name}"
 hist_state_name="${ANI_CLI_STATE_NAME:-$app_name}"
@@ -114,7 +114,8 @@ media_type_menu_options() {
     printf '2\tmovie\tPelículas\n'
     printf '3\tseries\tSeries\n'
     printf '4\tdorama\tDoramas\n'
-    printf '5\t__nav_home\tVolver al inicio\n'
+    printf '5\tall\tTodo (anime, películas, series y doramas)\n'
+    printf '6\t__nav_home\tVolver al inicio\n'
 }
 
 media_type_menu() {
@@ -130,6 +131,7 @@ normalize_media_kind() {
         movie | movies | pelicula | peliculas | película | películas) printf '%s\n' movie ;;
         series | serie) printf '%s\n' series ;;
         dorama | doramas) printf '%s\n' dorama ;;
+        all | todo | todos) printf '%s\n' all ;;
         *) return 1 ;;
     esac
 }
@@ -155,7 +157,7 @@ media_kind_plural_label() {
 }
 
 search_query_menu() {
-    search_kind_label="$(media_kind_label "${media_kind:-anime}")"
+    search_kind_label="$(media_kind_label "${search_media_kind:-${media_kind:-anime}}")"
     if [ "$use_external_menu" = "0" ]; then
         search_query_output="$(printf 'Escribe el titulo y presiona Enter\n' |
             fzf --phony --print-query --no-sort --height=90% --border=rounded \
@@ -251,7 +253,7 @@ help_info() {
       -e, --episode, -r, --range
         Specify the number of episodes to watch
       -t, --type
-        Content type for direct searches: anime, movie, series, dorama
+        Content type for direct searches: anime, movie, series, dorama, all
       --source <source>
         Anime source for search and episode info: auto, jkanime, animeav1, anidb, animex
       --dub
@@ -264,6 +266,8 @@ help_info() {
         Use ani-skip to skip the intro of the episode (mpv only)
       --no-detach
         Don't detach the player (useful for in-terminal playback, mpv only)
+      --terminal
+        Play the video inside this terminal with mpv (kitty graphics in kitty, Ghostty or WezTerm; colour blocks elsewhere)
       --exit-after-play
         Exit the player, and return the player exit code (useful for non interactive scenarios, mpv only)
       --skip-title <title>
@@ -282,7 +286,9 @@ help_info() {
       %s --type movie interstellar
       %s --type series -e S1E1 \"mythic quest\"
       %s --type dorama \"belleza verdadera\"
-    \n" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name"
+      %s --type all \"one piece\"
+      %s --terminal -t anime -e 1 \"one piece\"
+    \n" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name" "$app_name"
     exit 0
 }
 
@@ -320,6 +326,10 @@ is_windows() {
         MINGW* | MSYS*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+is_macos() {
+    [ "$(uname -s 2>/dev/null)" = "Darwin" ]
 }
 
 windows_path_to_posix() {
@@ -372,11 +382,54 @@ default_download_dir() {
     esac
 }
 
+macos_install_hint() {
+    case "${1##*/}" in
+        aria2c) printf '%s\n' 'brew install aria2' ;;
+        iina | iina-cli) printf '%s\n' 'brew install --cask iina' ;;
+        vlc | VLC) printf '%s\n' 'brew install --cask vlc' ;;
+        syncplay) printf '%s\n' 'brew install --cask syncplay' ;;
+        *) printf 'brew install %s\n' "${1##*/}" ;;
+    esac
+}
+
 # checks if dependencies are present
 dep_ch() {
     for dep; do
-        command -v "${dep%% *}" >/dev/null || die "No se encontro el programa \"${dep%% *}\". Instalalo e intenta de nuevo."
+        command -v "${dep%% *}" >/dev/null && continue
+        is_macos && die "No se encontro el programa \"${dep%% *}\". Instalalo con: $(macos_install_hint "${dep%% *}")"
+        die "No se encontro el programa \"${dep%% *}\". Instalalo e intenta de nuevo."
     done
+}
+
+# Stock macOS has no GNU timeout. Keep its contract for the probe and
+# extractor callers: the command's own status, or 124 after the limit.
+portable_timeout() {
+    portable_timeout_limit="${1%s}"
+    shift
+    portable_timeout_marker="$(mktemp)" || return 125
+    rm -f "$portable_timeout_marker"
+    "$@" &
+    portable_timeout_pid=$!
+    # The watcher must not hold the caller's stdout, or $(...) would wait for
+    # its sleep even after the command finished.
+    (
+        trap 'kill "$portable_timeout_sleep" 2>/dev/null; exit 0' TERM
+        sleep "$portable_timeout_limit" &
+        portable_timeout_sleep=$!
+        wait "$portable_timeout_sleep"
+        : >"$portable_timeout_marker"
+        kill -TERM "$portable_timeout_pid" 2>/dev/null
+    ) >/dev/null 2>&1 &
+    portable_timeout_watcher=$!
+    portable_timeout_status=0
+    wait "$portable_timeout_pid" || portable_timeout_status=$?
+    kill -TERM "$portable_timeout_watcher" 2>/dev/null || true
+    wait "$portable_timeout_watcher" 2>/dev/null || true
+    if [ -e "$portable_timeout_marker" ]; then
+        rm -f "$portable_timeout_marker"
+        return 124
+    fi
+    return "$portable_timeout_status"
 }
 
 install_download_dependencies() {
@@ -424,14 +477,131 @@ prepare_download() {
     mkdir -p "$download_dir" || die "No se pudo crear la carpeta de descargas: $download_dir"
 }
 
-where_iina() {
-    [ -e "/Applications/IINA.app/Contents/MacOS/iina-cli" ] && echo "/Applications/IINA.app/Contents/MacOS/iina-cli" && return 0
-    printf "%s" "iina" && return 0
-}
-
 where_mpv() {
     command -v "flatpak" >/dev/null && flatpak info io.mpv.Mpv >/dev/null 2>&1 && printf "%s" "flatpak_mpv" && return 0
     printf "%s" "mpv" && return 0
+}
+
+macos_app_executable() {
+    for macos_app_dir in /Applications "$HOME/Applications"; do
+        [ -x "$macos_app_dir/$1/Contents/MacOS/$2" ] || continue
+        printf "%s" "$macos_app_dir/$1/Contents/MacOS/$2"
+        return 0
+    done
+    return 1
+}
+
+# mpv provides the persistent window, continuous mode, stream probing and
+# terminal playback, so macOS prefers it; IINA and then VLC are fallbacks.
+# Without any player, "mpv" makes the dependency check suggest Homebrew.
+where_macos_player() {
+    command -v mpv >/dev/null 2>&1 && printf "%s" "mpv" && return 0
+    macos_app_executable mpv.app mpv && return 0
+    command -v iina >/dev/null 2>&1 && printf "%s" "iina" && return 0
+    macos_app_executable IINA.app iina-cli && return 0
+    command -v vlc >/dev/null 2>&1 && printf "%s" "vlc" && return 0
+    macos_app_executable VLC.app VLC && return 0
+    printf "%s" "mpv" && return 0
+}
+
+where_vlc() {
+    command -v vlc >/dev/null 2>&1 && printf "%s" "vlc" && return 0
+    is_macos && macos_app_executable VLC.app VLC && return 0
+    printf "%s" "vlc" && return 0
+}
+
+# ANI_CLI_PLAYER=mpv, iina or vlc also finds drag-and-drop app bundles that
+# do not put a command on PATH.
+macos_player_path() {
+    command -v "${1%% *}" >/dev/null 2>&1 && printf "%s" "$1" && return 0
+    case "$1" in
+        mpv) macos_app_executable mpv.app mpv && return 0 ;;
+        iina) macos_app_executable IINA.app iina-cli && return 0 ;;
+        vlc) macos_app_executable VLC.app VLC && return 0 ;;
+    esac
+    printf "%s" "$1"
+}
+
+# TERMINAL PLAYBACK
+
+terminal_is_kitty() {
+    case "${TERM:-}" in
+        *kitty*) return 0 ;;
+    esac
+    [ -n "${KITTY_WINDOW_ID:-}" ]
+}
+
+terminal_supports_kitty_graphics() {
+    terminal_is_kitty && return 0
+    case "${TERM:-}" in
+        *ghostty*) return 0 ;;
+    esac
+    case "${TERM_PROGRAM:-}" in
+        ghostty | WezTerm) return 0 ;;
+    esac
+    return 1
+}
+
+mpv_has_video_output() {
+    case "$player_function" in
+        flatpak_mpv) flatpak run io.mpv.Mpv --no-config --vo=help 2>/dev/null ;;
+        *) $player_function --no-config --vo=help 2>/dev/null ;;
+    esac | grep -Eq "^[[:space:]]+$1[[:space:]]"
+}
+
+terminal_video_output() {
+    case "$terminal_video_choice" in
+        kitty | tct | sixel) printf '%s\n' "$terminal_video_choice" ;;
+        *)
+            if terminal_supports_kitty_graphics && mpv_has_video_output kitty; then
+                printf '%s\n' kitty
+            else
+                printf '%s\n' tct
+            fi
+            ;;
+    esac
+}
+
+terminal_video_flags() {
+    printf '%s' "--vo=$1 --profile=sw-fast --really-quiet"
+    case "$1" in
+        kitty)
+            # Shared memory keeps full-size frames out of the pty, but kitty
+            # can only read it on this machine.
+            terminal_is_kitty && [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] &&
+                printf ' %s' "--vo-kitty-use-shm=yes"
+            { [ -n "${TMUX:-}" ] || [ -n "${STY:-}" ]; } &&
+                printf ' %s' "--vo-kitty-auto-multiplexer-passthrough=yes"
+            ;;
+        tct)
+            case "${COLORTERM:-}" in
+                truecolor | 24bit) ;;
+                *) printf ' %s' "--vo-tct-256=yes" ;;
+            esac
+            ;;
+    esac
+    printf '\n'
+}
+
+# Video drawn inside the terminal needs mpv attached to it. IINA, VLC and
+# other players open their own windows, so terminal playback switches to mpv.
+prepare_terminal_playback() {
+    case "$player_function" in
+        mpv* | */mpv | */mpv.exe | flatpak_mpv) ;;
+        *)
+            if is_macos; then
+                player_function="$(where_macos_player)"
+            else
+                player_function="$(where_mpv)"
+            fi
+            case "$player_function" in
+                *iina*) player_function=mpv ;;
+            esac
+            probe_player_function="$player_function"
+            ;;
+    esac
+    no_detach=1
+    terminal_vo_flags="$(terminal_video_flags "$(terminal_video_output)")"
 }
 
 where_wsl_player() {
@@ -566,7 +736,7 @@ normalize_romanized_text_plain() {
 }
 
 compact_search_query() {
-    sed 's|[[:space:]]\+|+|g; s|^+||; s|+$||'
+    sed 's|[[:space:]][[:space:]]*|+|g; s|^+||; s|+$||'
 }
 
 search_query_from_text() {
@@ -590,20 +760,20 @@ normalize_match_key() {
 
 normalize_match_words() {
     normalize_romanized_text "$1" | tr '[:upper:]' '[:lower:]' |
-        sed 's/[^[:alnum:]]\+/ /g; s/^ *//; s/ *$//; s/[[:space:]][[:space:]]*/ /g'
+        sed 's/[^[:alnum:]][^[:alnum:]]*/ /g; s/^ *//; s/ *$//; s/[[:space:]][[:space:]]*/ /g'
 }
 
 extract_season_hint() {
     normalized_words=" $(normalize_match_words "$1") "
     season_hint="$(printf '%s\n' "$normalized_words" | sed -nE '
-        s|.* season ([0-9]+) .*|\1|p
-        s|.* ([0-9]+)(st|nd|rd|th) season .*|\1|p
-        s|.* temporada ([0-9]+) .*|\1|p
-        s|.* ([0-9]+)(a|da|ra) temporada .*|\1|p
-        s|.* part ([0-9]+) .*|\1|p
-        s|.* cour ([0-9]+) .*|\1|p
-        s|.* stage ([0-9]+) .*|\1|p
-        s|.* s([0-9]+) .*|\1|p
+        s#.* season ([0-9]+) .*#\1#p
+        s#.* ([0-9]+)(st|nd|rd|th) season .*#\1#p
+        s#.* temporada ([0-9]+) .*#\1#p
+        s#.* ([0-9]+)(a|da|ra) temporada .*#\1#p
+        s#.* part ([0-9]+) .*#\1#p
+        s#.* cour ([0-9]+) .*#\1#p
+        s#.* stage ([0-9]+) .*#\1#p
+        s#.* s([0-9]+) .*#\1#p
     ' | head -n1)"
     [ -n "$season_hint" ] && printf '%s\n' "$season_hint" && return 0
 
@@ -926,7 +1096,7 @@ disable_spanish_source() {
 }
 
 normalize_mirror_name() {
-    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|[[:space:]]\+|_|g'
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's|[[:space:]][[:space:]]*|_|g'
 }
 
 source_mirror_is_disabled_in_list() {
@@ -1165,6 +1335,8 @@ run_mpv_probe() {
         printf '[debug] mpv no decodifico un fotograma (estado %s).\n' "$mpv_probe_status" >&2
     fi
     rm -f "$mpv_probe_log"
+    # get_episode_url reports a timed-out first frame separately.
+    [ "$mpv_probe_status" -eq 124 ] && return 124
     return 1
 }
 
@@ -2058,9 +2230,18 @@ resolve_animex_provider() {
     IFS=$old_ifs
 }
 
+# Without the Command Line Tools, macOS's /usr/bin/python3 is only a stub that
+# opens an installer dialog instead of running Python.
+python3_is_usable() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    is_macos || return 0
+    [ "$(command -v python3)" = /usr/bin/python3 ] || return 0
+    xcode-select -p >/dev/null 2>&1
+}
+
 animex_yuki_proxy_url() {
     [ -n "${animex_proxy_dir:-}" ] || return 1
-    if command -v python3 >/dev/null 2>&1; then
+    if python3_is_usable; then
         animex_python=python3
     elif command -v python >/dev/null 2>&1 &&
         python -c 'import sys; assert sys.version_info.major == 3' >/dev/null 2>&1; then
@@ -2548,7 +2729,7 @@ resolve_pelisplus_media() {
 select_quality() {
     unset headers_flag subs_flag iina_subs_flag subtitle
     # removing urls which have soft subs to avoid playing on android, iSH and vlc (m3u8 streams don't get correct referrer)
-    printf '%s' "$player_function" | cut -f1 -d" " | grep -qE '(android|iSH|vlc)' && links=$(printf '%s' "$links" | sed '/cc>/d;/subtitle >/d;/m3u8_refr >/d')
+    printf '%s' "$player_function" | cut -f1 -d" " | grep -qiE '(android|iSH|vlc)' && links=$(printf '%s' "$links" | sed '/cc>/d;/subtitle >/d;/m3u8_refr >/d')
     printf '%s' "$player_function" | cut -f1 -d" " | grep -qE '(android|iSH)' && links=$(printf '%s' "$links" | sed '/Yt >/d')
     requested_quality="$(printf '%s' "$1" | sed 's|p$||')"
     case "$1" in
@@ -2789,8 +2970,12 @@ search_pelisplus() {
             pelisplus_slug="$(printf '%s' "$pelisplus_record" | sed -nE 's#.*href="[^"]*/(pelicula|serie)/([^"]+)".*#\2#p')"
             pelisplus_title="$(printf '%s' "$pelisplus_record" | sed -nE 's#.*data-title="VER ([^"]+) Online Gratis HD".*#\1#p')"
             [ -n "$pelisplus_title" ] || pelisplus_title="$(printf '%s' "$pelisplus_slug" | tr '-' ' ')"
+            pelisplus_title="$(printf '%s' "$pelisplus_title" | sed -e 's/&amp;/\&/g' -e "s/&#039;/'/g" -e 's/&quot;/"/g')"
             case "$pelisplus_path_kind:$pelisplus_kind" in
-                pelicula:movie) candidate_kind=movie ;;
+                pelicula:movie | pelicula:all) candidate_kind=movie ;;
+                # Classifying doramas costs one detail request per series;
+                # the combined search lists them as series instead.
+                serie:all) candidate_kind=series ;;
                 serie:series | serie:dorama)
                     candidate_url="$pelisplus_refr/serie/$pelisplus_slug"
                     if pelisplus_detail_is_dorama "$candidate_url"; then
@@ -2806,6 +2991,18 @@ search_pelisplus() {
                 "$candidate_kind" "$pelisplus_slug" "$pelisplus_title" "$pelisplus_title" \
                 "$(media_kind_label "$candidate_kind")"
         done
+}
+
+search_all_media() {
+    all_media_dir="$(mktemp -d)" || return 1
+    search_anime "$2" >"$all_media_dir/anime" &
+    all_media_anime_pid=$!
+    search_pelisplus "$1" all >"$all_media_dir/pelisplus" &
+    all_media_pelisplus_pid=$!
+    wait "$all_media_anime_pid"
+    wait "$all_media_pelisplus_pid"
+    sed '/^$/d' "$all_media_dir/anime" "$all_media_dir/pelisplus"
+    rm -rf "$all_media_dir"
 }
 
 time_until_next_ep() {
@@ -3341,13 +3538,21 @@ mpv_json_escape() {
         -e 's/	/\\t/g'
 }
 
+mktemp_lua() {
+    # BSD and busybox mktemp only randomize trailing X characters, so create
+    # the unique name first and then add the extension mpv expects.
+    mktemp_lua_base="$(mktemp ${1:+"$1"})" || return 1
+    mv "$mktemp_lua_base" "${mktemp_lua_base}.lua" || return 1
+    printf '%s\n' "${mktemp_lua_base}.lua"
+}
+
 create_mpv_session_files() {
     if [ "$player_function" = "flatpak_mpv" ]; then
         mpv_session_command_file="$(mktemp "${mpv_flatpak_cache_dir}/session-command.XXXXXX")"
         mpv_session_event_file="$(mktemp "${mpv_flatpak_cache_dir}/session-event.XXXXXX")"
         mpv_session_action_file="$(mktemp "${mpv_flatpak_cache_dir}/session-action.XXXXXX")"
         mpv_session_owner_file="$(mktemp "${mpv_flatpak_cache_dir}/session-owner.XXXXXX")"
-        mpv_session_controller_script="$(mktemp "${mpv_flatpak_cache_dir}/session-controller.XXXXXX.lua")"
+        mpv_session_controller_script="$(mktemp_lua "${mpv_flatpak_cache_dir}/session-controller.XXXXXX")"
         mpv_session_player_command_file="${HOME}/.cache/ani-cli-mx/${mpv_session_command_file##*/}"
         mpv_session_player_event_file="${HOME}/.cache/ani-cli-mx/${mpv_session_event_file##*/}"
         mpv_session_player_action_file="${HOME}/.cache/ani-cli-mx/${mpv_session_action_file##*/}"
@@ -3358,9 +3563,7 @@ create_mpv_session_files() {
         mpv_session_event_file="$(mktemp)"
         mpv_session_action_file="$(mktemp)"
         mpv_session_owner_file="$(mktemp)"
-        mpv_session_controller_base="$(mktemp)"
-        mpv_session_controller_script="${mpv_session_controller_base}.lua"
-        mv "$mpv_session_controller_base" "$mpv_session_controller_script"
+        mpv_session_controller_script="$(mktemp_lua)"
         case "$player_function" in
             mpv.exe | */mpv.exe)
                 mpv_session_player_command_file="$(posix_path_to_windows "$mpv_session_command_file")"
@@ -3385,29 +3588,51 @@ create_mpv_session_files() {
     create_mpv_session_controller
 }
 
+create_mpv_end_reason_script() {
+    printf '%s\n' \
+        "local reason_path = [[$mpv_end_reason_player_file]]" \
+        'mp.register_event("end-file", function(event)' \
+        '    local file = io.open(reason_path, "wb")' \
+        '    if not file then return end' \
+        '    file:write(tostring(event.reason or "") .. "\n")' \
+        '    file:close()' \
+        'end)' >"$mpv_end_reason_script"
+}
+
 create_mpv_window_state_files() {
     if [ "$player_function" = "flatpak_mpv" ]; then
         mpv_flatpak_cache_dir="${HOME}/.var/app/io.mpv.Mpv/cache/ani-cli-mx"
         mkdir -p "$mpv_flatpak_cache_dir"
         mpv_window_state_file="$(mktemp "${mpv_flatpak_cache_dir}/window-state.XXXXXX")"
-        mpv_window_state_script="$(mktemp "${mpv_flatpak_cache_dir}/window-state.XXXXXX.lua")"
+        mpv_window_state_script="$(mktemp_lua "${mpv_flatpak_cache_dir}/window-state.XXXXXX")"
         mpv_window_state_player_file="${HOME}/.cache/ani-cli-mx/${mpv_window_state_file##*/}"
         mpv_window_state_player_script="${HOME}/.cache/ani-cli-mx/${mpv_window_state_script##*/}"
+        mpv_end_reason_file="$(mktemp "${mpv_flatpak_cache_dir}/end-reason.XXXXXX")"
+        mpv_end_reason_script="$(mktemp_lua "${mpv_flatpak_cache_dir}/end-reason.XXXXXX")"
+        mpv_end_reason_player_file="${HOME}/.cache/ani-cli-mx/${mpv_end_reason_file##*/}"
+        mpv_end_reason_player_script="${HOME}/.cache/ani-cli-mx/${mpv_end_reason_script##*/}"
     else
         mpv_window_state_file="$(mktemp)"
-        mpv_window_state_script="$(mktemp "${TMPDIR:-/tmp}/ani-cli-mx-window-state.XXXXXX.lua")"
+        mpv_window_state_script="$(mktemp_lua "${TMPDIR:-/tmp}/ani-cli-mx-window-state.XXXXXX")"
+        mpv_end_reason_file="$(mktemp)"
+        mpv_end_reason_script="$(mktemp_lua)"
         case "$player_function" in
             mpv.exe | */mpv.exe)
                 mpv_window_state_player_file="$(posix_path_to_windows "$mpv_window_state_file")"
                 mpv_window_state_player_script="$(posix_path_to_windows "$mpv_window_state_script")"
+                mpv_end_reason_player_file="$(posix_path_to_windows "$mpv_end_reason_file")"
+                mpv_end_reason_player_script="$(posix_path_to_windows "$mpv_end_reason_script")"
                 ;;
             *)
                 mpv_window_state_player_file="$mpv_window_state_file"
                 mpv_window_state_player_script="$mpv_window_state_script"
+                mpv_end_reason_player_file="$mpv_end_reason_file"
+                mpv_end_reason_player_script="$mpv_end_reason_script"
                 ;;
         esac
     fi
     create_mpv_window_state_script
+    create_mpv_end_reason_script
     create_mpv_session_files
 }
 
@@ -3416,12 +3641,28 @@ ensure_mpv_session_files() {
     rm -f "${mpv_session_command_file:-}" "${mpv_session_event_file:-}" \
         "${mpv_session_action_file:-}" \
         "${mpv_session_owner_file:-}" "${mpv_session_controller_script:-}" \
-        "${mpv_window_state_file:-}" "${mpv_window_state_script:-}"
+        "${mpv_window_state_file:-}" "${mpv_window_state_script:-}" \
+        "${mpv_end_reason_file:-}" "${mpv_end_reason_script:-}"
     create_mpv_window_state_files
+}
+
+# Attached players block until mpv exits; the end-file reason tells
+# continuous mode whether the episode finished or the viewer quit.
+prepare_mpv_end_reason_flag() {
+    unset mpv_end_reason_flag
+    [ -n "${mpv_end_reason_script:-}" ] && [ -f "$mpv_end_reason_script" ] || return 0
+    : >"$mpv_end_reason_file"
+    mpv_end_reason_flag="--script=$mpv_end_reason_player_script"
+}
+
+attached_playback_reached_end() {
+    [ -n "${mpv_end_reason_file:-}" ] && [ -s "$mpv_end_reason_file" ] || return 1
+    [ "$(sed -n '1p' "$mpv_end_reason_file" | tr -d '\r')" = "eof" ]
 }
 
 prepare_mpv_window_state_flags() {
     unset mpv_window_script_flag mpv_fullscreen_flag mpv_maximized_flag mpv_geometry_flag
+    [ "${terminal_playback:-0}" = "1" ] && return 0
     player_supports_continuous || return 0
     mpv_window_script_flag="--script=$mpv_window_state_player_script"
     continuous_enabled || return 0
@@ -3532,7 +3773,14 @@ play_episode() {
     persistent_mpv_alive || player_pid=""
     display_title="$(playback_media_title)"
     set_current_episode "$ep_no"
-    [ "$log_episode" = 1 ] && [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && command -v logger >/dev/null && logger -t "$log_tag" "$display_title"
+    if [ "$log_episode" = 1 ] && [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && command -v logger >/dev/null; then
+        # macOS unified logging drops the -t tag, so keep it in the message.
+        if is_macos; then
+            logger "${log_tag}: ${display_title}"
+        else
+            logger -t "$log_tag" "$display_title"
+        fi
+    fi
     [ "${media_kind:-anime}" = anime ] && [ "$skip_intro" = 1 ] && skip_flag="$(ani-skip -q "$mal_id" -e "$ep_no")"
     [ -z "$episode" ] && get_episode_url
     prepare_mpv_window_state_flags
@@ -3574,7 +3822,8 @@ play_episode() {
                 nohup $player_function $skip_flag $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag --force-media-title="$display_title" "$episode" $subs_flag $refr_flag $headers_flag >/dev/null 2>&1 &
                 player_pid=$!
             else
-                $player_function $skip_flag $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag $subs_flag $refr_flag $headers_flag --force-media-title="$display_title" "$episode"
+                prepare_mpv_end_reason_flag
+                $player_function $skip_flag $terminal_vo_flags $mpv_end_reason_flag $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag $subs_flag $refr_flag $headers_flag --force-media-title="$display_title" "$episode"
                 mpv_exitcode=$?
                 [ "$exit_after_play" = 1 ] && [ -z "$range" ] && exit "$mpv_exitcode"
             fi
@@ -3598,12 +3847,13 @@ play_episode() {
                 flatpak run io.mpv.Mpv $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag --force-media-title="$display_title" "$episode" $subs_flag $refr_flag $headers_flag >/dev/null 2>&1 &
                 player_pid=$!
             else
-                flatpak run io.mpv.Mpv $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag --force-media-title="$display_title" "$episode" $subs_flag $refr_flag $headers_flag
+                prepare_mpv_end_reason_flag
+                flatpak run io.mpv.Mpv $terminal_vo_flags $mpv_end_reason_flag $mpv_window_script_flag $mpv_geometry_flag $mpv_maximized_flag $mpv_fullscreen_flag --force-media-title="$display_title" "$episode" $subs_flag $refr_flag $headers_flag
                 mpv_exitcode=$?
                 [ "$exit_after_play" = 1 ] && [ -z "$range" ] && exit "$mpv_exitcode"
             fi
             ;;
-        vlc*) nohup $player_function --http-referrer="${generic_refr:-$animex_refr}" --play-and-exit --meta-title="$display_title" "$episode" >/dev/null 2>&1 & ;;
+        vlc* | */vlc | */VLC) nohup $player_function --http-referrer="${generic_refr:-$animex_refr}" --play-and-exit --meta-title="$display_title" "$episode" >/dev/null 2>&1 & ;;
         *yncpla*) nohup $player_function "$episode" -- --force-media-title="$display_title" $subs_flag $refr_flag >/dev/null 2>&1 & ;;
         download) "$player_function" "$episode" "$display_title" "$subtitle" ;;
         catt) nohup catt cast "$episode" -s "$subtitle" >/dev/null 2>&1 & ;;
@@ -3634,7 +3884,7 @@ play() {
         range=$(printf "%s\n" "$ep_list" | sed -nE "/^${start}\$/,/^${end}\$/p")
         [ -z "$range" ] && die "Invalid range!"
         for i in $range; do
-            tput clear
+            terminal_clear_screen
             ep_no=$i
             printf "\33[2K\r\033[1;34mReproduciendo episodio %s...\033[0m\n" "$ep_no"
             [ "$i" = "$end" ] && unset range
@@ -3644,7 +3894,29 @@ play() {
         play_episode
     fi
     # moves up to stored position and deletes to end
-    [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && tput rc && tput ed
+    [ "$player_function" != "debug" ] && [ "$player_function" != "download" ] && terminal_restore_cursor_and_clear
+}
+
+# macOS ships an old terminfo database without entries such as xterm-kitty,
+# xterm-ghostty or wezterm, so tput can fail outside those terminals.
+terminal_clear_line_above() {
+    { tput cuu1 && tput el; } 2>/dev/null && return 0
+    [ "${TERM:-dumb}" = dumb ] || printf '\033[1A\033[2K'
+}
+
+terminal_save_cursor() {
+    tput sc 2>/dev/null && return 0
+    [ "${TERM:-dumb}" = dumb ] || printf '\033%s' 7
+}
+
+terminal_restore_cursor_and_clear() {
+    { tput rc && tput ed; } 2>/dev/null && return 0
+    [ "${TERM:-dumb}" = dumb ] || printf '\033%s\033[J' 8
+}
+
+terminal_clear_screen() {
+    tput clear 2>/dev/null && return 0
+    [ "${TERM:-dumb}" = dumb ] || printf '\033[H\033[2J'
 }
 
 set_current_episode() {
@@ -3677,6 +3949,26 @@ play_continuous() {
         play_episode
     done
     printf "No hay mas episodios disponibles.\n" 1>&2
+}
+
+# Attached players (terminal playback, --no-detach) return only after mpv
+# exits, so continuous mode advances here when the episode reached its end.
+attached_continuous_next_episode() {
+    [ "$no_detach" = "1" ] || return 1
+    [ "$exit_after_play" = "0" ] || return 1
+    [ "${media_kind:-anime}" != movie ] || return 1
+    [ -z "${start:-}${end:-}" ] || return 1
+    player_supports_continuous || return 1
+    continuous_enabled || return 1
+    attached_playback_reached_end || return 1
+    next_ep="$(next_episode_number "$ep_no")"
+    if [ -z "$next_ep" ]; then
+        printf "No hay mas episodios disponibles.\n" 1>&2
+        return 1
+    fi
+    ep_no="$next_ep"
+    unset episode
+    printf "\33[2K\r\033[1;34mReproduciendo episodio %s...\033[0m\n" "$ep_no" 1>&2
 }
 
 player_supports_continuous() {
@@ -3867,6 +4159,8 @@ toggle_continuous_mode_from_menu() {
     set_continuous_mode 1
     if start_continuous_worker_for_current_player; then
         printf "Modo continuo activado. El siguiente capitulo se cargara en la misma ventana de mpv al terminar.\n" 1>&2
+    elif [ "${no_detach:-0}" = "1" ]; then
+        printf "Modo continuo activado. Cuando un capitulo termine, el siguiente se reproducira automaticamente.\n" 1>&2
     else
         printf "Modo continuo activado. El proximo capitulo que reproduzcas avanzara automaticamente al terminar o cerrar el reproductor.\n" 1>&2
     fi
@@ -3969,6 +4263,13 @@ playback_command() {
 # MAIN
 
 # setup
+if ! command -v timeout >/dev/null 2>&1; then
+    if command -v gtimeout >/dev/null 2>&1; then
+        timeout() { gtimeout "$@"; }
+    else
+        timeout() { portable_timeout "$@"; }
+    fi
+fi
 agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0"
 anidb_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 anidb_refr="https://anidb.app"
@@ -4005,7 +4306,7 @@ resolver_timeout="${ANI_CLI_RESOLVER_TIMEOUT:-15}"
 probe_timeout="${ANI_CLI_PROBE_TIMEOUT:-20}"
 preferred_info_source="$(normalize_info_source "${ANI_CLI_INFO_SOURCE:-auto}")" || die "ANI_CLI_INFO_SOURCE invalido. Usa: auto, jkanime, animeav1, anidb o animex"
 case "$(uname -a | cut -d " " -f 1,3-)" in
-    *Darwin*) player_function="${ANI_CLI_PLAYER:-$(where_iina)}" ;;   # mac OS
+    *Darwin*) player_function="$(macos_player_path "${ANI_CLI_PLAYER:-$(where_macos_player)}")" ;; # mac OS
     *ndroid*) player_function="${ANI_CLI_PLAYER:-android_mpv}" ;;     # Android OS (termux)
     *MINGW* | *MSYS* | *WSL2*) player_function="${ANI_CLI_PLAYER:-$(where_wsl_player mpv.exe "$(where_mpv)")}" ;; # Windows OS / WSL
     *ish*) player_function="${ANI_CLI_PLAYER:-iSH}" ;;                # iOS (iSH)
@@ -4015,6 +4316,13 @@ probe_player_function="$player_function"
 [ "$player_function" = "debug" ] && debug_mode=1
 
 no_detach="${ANI_CLI_NO_DETACH:-0}"
+terminal_playback="${ANI_CLI_TERMINAL:-0}"
+terminal_video_choice="$(printf '%s' "${ANI_CLI_TERMINAL_VO:-auto}" | tr '[:upper:]' '[:lower:]')"
+case "$terminal_video_choice" in
+    auto | kitty | tct | sixel) ;;
+    *) die "ANI_CLI_TERMINAL_VO invalido. Usa: auto, kitty, tct o sixel" ;;
+esac
+terminal_vo_flags=""
 exit_after_play="${ANI_CLI_EXIT_AFTER_PLAY:-0}"
 continuous_mode="${ANI_CLI_CONTINUOUS:-0}"
 close_previous_player="${ANI_CLI_CLOSE_PREVIOUS:-0}"
@@ -4047,7 +4355,8 @@ cleanup() {
         "$continuous_worker_log_file"
     rm -f "$mpv_window_state_file" "$mpv_window_state_script" \
         "$mpv_session_command_file" "$mpv_session_event_file" "$mpv_session_action_file" \
-        "$mpv_session_owner_file" "$mpv_session_controller_script"
+        "$mpv_session_owner_file" "$mpv_session_controller_script" \
+        "$mpv_end_reason_file" "$mpv_end_reason_script"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' HUP INT TERM
@@ -4067,7 +4376,7 @@ search="${ANI_CLI_DEFAULT_SOURCE:-scrape}"
 media_kind=""
 source_option_set=0
 [ -n "${ANI_CLI_MEDIA_TYPE:-}" ] && media_kind="$(normalize_media_kind "$ANI_CLI_MEDIA_TYPE")" || {
-    [ -z "${ANI_CLI_MEDIA_TYPE:-}" ] || die "ANI_CLI_MEDIA_TYPE inválido. Usa: anime, movie, series o dorama"
+    [ -z "${ANI_CLI_MEDIA_TYPE:-}" ] || die "ANI_CLI_MEDIA_TYPE inválido. Usa: anime, movie, series, dorama o all"
 }
 
 while [ $# -gt 0 ]; do
@@ -4077,7 +4386,7 @@ while [ $# -gt 0 ]; do
                 *ndroid*) player_function="android_vlc" ;;
                 MINGW* | MSYS* | *WSL2*) player_function="$(where_wsl_player vlc.exe vlc)" ;;
                 *ish*) player_function="iSH" ;;
-                *) player_function="vlc" ;;
+                *) player_function="$(where_vlc)" ;;
             esac
             ;;
         -s | --syncplay)
@@ -4116,7 +4425,10 @@ while [ $# -gt 0 ]; do
             ;;
         -l | --logview)
             case "$(uname -s)" in
-                Darwin*) log show --predicate 'process == "logger"' ;;
+                Darwin*)
+                    log show --style compact --last 30d \
+                        --predicate "process == \"logger\" AND eventMessage BEGINSWITH \"${log_tag}: \""
+                    ;;
                 Linux*) journalctl -t "$log_tag" ;;
                 *) die "Logger not implemented for your platform" ;;
             esac
@@ -4133,7 +4445,7 @@ while [ $# -gt 0 ]; do
         -t | --type)
             [ $# -lt 2 ] && die "falta un argumento"
             media_kind="$(normalize_media_kind "$2")" ||
-                die "Tipo inválido: $2. Usa: anime, movie, series o dorama"
+                die "Tipo inválido: $2. Usa: anime, movie, series, dorama o all"
             shift
             ;;
         --source | --info-source)
@@ -4145,6 +4457,7 @@ while [ $# -gt 0 ]; do
             ;;
         --dub) mode="dub" ;;
         --no-detach) no_detach=1 ;;
+        --terminal) terminal_playback=1 ;;
         --exit-after-play) exit_after_play=1 && no_detach=1 ;;
         --rofi) use_external_menu=1 ;;
         --dmenu) use_external_menu=2 ;;
@@ -4163,11 +4476,14 @@ done
 [ "$hentaila_mode" = "1" ] && media_kind=anime
 [ "$search" = "nextep" ] && media_kind=anime
 [ -n "${query:-}" ] && [ -z "$media_kind" ] &&
-    die "La búsqueda directa requiere -t/--type: anime, movie, series o dorama"
+    die "La búsqueda directa requiere -t/--type: anime, movie, series, dorama o all"
 [ -n "$media_kind" ] && [ "$media_kind" != "anime" ] && [ "$source_option_set" = "1" ] &&
     die "--source solo se puede usar con contenido de tipo anime"
-[ -n "$media_kind" ] && [ "$media_kind" != "anime" ] && [ "$skip_intro" = "1" ] &&
+[ -n "$media_kind" ] && [ "$media_kind" != "anime" ] && [ "$media_kind" != "all" ] && [ "$skip_intro" = "1" ] &&
     die "--skip solo se puede usar con contenido de tipo anime"
+# The searched type stays separate from the selected title's type, so an
+# "all" search keeps searching everything after a movie or anime is chosen.
+search_media_kind="$media_kind"
 [ "$media_kind" = movie ] && [ "$continuous_mode" = "1" ] &&
     die "El modo continuo no aplica a películas"
 [ -n "${ep_no:-}" ] && ep_no="$(printf '%s' "$ep_no" | tr '[:upper:]' '[:lower:]')"
@@ -4176,6 +4492,15 @@ done
 [ "$external_menu_normal_window" = "1" ] && external_menu_args="-normal-window"
 [ "$preferred_info_source" != "auto" ] && printf "Usando fuente de informacion: %s\n" "$(info_source_label "$preferred_info_source")" 1>&2
 [ "$fast_mode" = "0" ] && printf "Modo clasico activado: se buscara fuente para cada episodio.\n" 1>&2
+if [ "$terminal_playback" = "1" ]; then
+    case "$player_function" in
+        debug | download) ;;
+        *)
+            [ -t 1 ] || die "La reproduccion en la terminal necesita una terminal interactiva."
+            prepare_terminal_playback
+            ;;
+    esac
+fi
 if [ "$continuous_mode" = "1" ]; then
     case "$player_function" in
         mpv* | */mpv | mpv.exe | */mpv.exe | flatpak_mpv) : ;;
@@ -4249,6 +4574,7 @@ while :; do
             case "$media_kind" in
                 __nav_home | '') app_state="home"; continue ;;
             esac
+            search_media_kind="$media_kind"
             query=""
             app_state="search_query"
             ;;
@@ -4266,15 +4592,22 @@ while :; do
         search_results)
             [ -n "$query" ] || { app_state="search_query"; continue; }
             [ "$search" = "nextep" ] && time_until_next_ep "$query"
-            printf '\33[2K\r\033[1;34mBuscando %s...\033[0m\n' "$(media_kind_plural_label "$media_kind")" 1>&2
+            printf '\33[2K\r\033[1;34mBuscando %s...\033[0m\n' "$(media_kind_plural_label "$search_media_kind")" 1>&2
             encoded_query="$(printf '%s' "$query" | sed 's| |+|g')"
-            if [ "$media_kind" = "anime" ]; then
-                anime_list="$(search_anime "$encoded_query")"
-                [ -z "$anime_list" ] && diagnose_empty_search "$encoded_query"
-            else
-                anime_list="$(search_pelisplus "$query" "$media_kind")"
-                [ -n "$anime_list" ] || die "No se encontraron $(media_kind_plural_label "$media_kind") en PelisPlusHD"
-            fi
+            case "$search_media_kind" in
+                anime)
+                    anime_list="$(search_anime "$encoded_query")"
+                    [ -z "$anime_list" ] && diagnose_empty_search "$encoded_query"
+                    ;;
+                all)
+                    anime_list="$(search_all_media "$query" "$encoded_query")"
+                    [ -n "$anime_list" ] || die "No se encontraron resultados"
+                    ;;
+                *)
+                    anime_list="$(search_pelisplus "$query" "$search_media_kind")"
+                    [ -n "$anime_list" ] || die "No se encontraron $(media_kind_plural_label "$search_media_kind") en PelisPlusHD"
+                    ;;
+            esac
             app_state="search_result_menu"
             ;;
         search_result_menu)
@@ -4283,7 +4616,7 @@ while :; do
                 index=""
             else
                 anime_menu="$(printf '%s\n' "$anime_list" | build_media_menu)"
-                result="$(printf '%s' "$anime_menu" | nth "Selecciona $(media_kind_label "$media_kind"): ")"
+                result="$(printf '%s' "$anime_menu" | nth "Selecciona $(media_kind_label "$search_media_kind"): ")"
                 menu_status=$?
                 [ "$menu_status" -eq 130 ] && exit 130
                 if [ "$menu_status" -eq 10 ]; then
@@ -4381,11 +4714,14 @@ while :; do
             ;;
         playback_start)
             [ "$media_kind" = anime ] && [ "$skip_intro" = 1 ] && mal_id="$(ani-skip -q "${skip_title:-${title}}")"
-            tput cuu1 && tput el
-            tput sc
+            terminal_clear_line_above
+            terminal_save_cursor
             [ "$media_kind" != movie ] && [ "$continuous_mode" = "1" ] && set_continuous_mode 1
             play
             { [ "$player_function" = "download" ] || [ "$player_function" = "debug" ]; } && exit 0
+            while attached_continuous_next_episode; do
+                play
+            done
             start_continuous_worker_for_current_player
             app_state="playback_menu"
             ;;
@@ -4484,6 +4820,9 @@ while :; do
             esac
             [ -z "$ep_no" ] && { printf 'Fuera de rango\n' 1>&2; app_state="playback_menu"; continue; }
             play
+            while attached_continuous_next_episode; do
+                play
+            done
             start_continuous_worker_for_current_player
             ;;
     esac

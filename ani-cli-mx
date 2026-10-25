@@ -1,13 +1,34 @@
 #!/bin/sh
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if [ -x "$script_dir/ani-cli-mx-core" ]; then
-    target="$script_dir/ani-cli-mx-core"
-elif [ -x "$script_dir/../libexec/ani-cli-mx" ]; then
-    target="$script_dir/../libexec/ani-cli-mx"
-elif [ -x "/usr/lib/ani-cli-mx/ani-cli-mx-core" ]; then
+script_path="$0"
+link_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd)
+# Follow links such as ~/.local/bin/ani-cli-mx or a Homebrew bin link back to
+# the directory that holds the core script.
+while [ -L "$script_path" ]; do
+    link_target="$(readlink "$script_path" 2>/dev/null)" || break
+    case "$link_target" in
+        /*) script_path="$link_target" ;;
+        *) script_path="$(dirname -- "$script_path")/$link_target" ;;
+    esac
+done
+script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd)
+
+target=""
+# The link's own directory stays a candidate so layouts that already worked
+# with an unresolved link keep working.
+for launcher_dir in "$script_dir" "$link_dir"; do
+    if [ -f "$launcher_dir/ani-cli-mx-core" ] && [ -x "$launcher_dir/ani-cli-mx-core" ]; then
+        target="$launcher_dir/ani-cli-mx-core"
+        break
+    elif [ -f "$launcher_dir/../libexec/ani-cli-mx" ] && [ -x "$launcher_dir/../libexec/ani-cli-mx" ]; then
+        target="$launcher_dir/../libexec/ani-cli-mx"
+        break
+    fi
+done
+if [ -z "$target" ] && [ -x "/usr/lib/ani-cli-mx/ani-cli-mx-core" ]; then
     target="/usr/lib/ani-cli-mx/ani-cli-mx-core"
-else
+fi
+if [ -z "$target" ]; then
     printf '%s\n' "No se encontro el script principal de ani-cli-mx." >&2
     exit 1
 fi

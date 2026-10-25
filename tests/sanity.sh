@@ -12,7 +12,18 @@ run_syntax_checks() {
 }
 
 strip_ansi() {
-    sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'
+    ansi_escape="$(printf '\033')"
+    sed "s/${ansi_escape}\\[[0-9;?]*[A-Za-z]//g"
+}
+
+use_timeout_fallback() {
+    command -v timeout >/dev/null 2>&1 && return 0
+    timeout_funcs_file="$(mktemp)"
+    sed -n '/^portable_timeout()/,/^install_download_dependencies()/p' ani-cli-mx-core | sed '$d' >"$timeout_funcs_file"
+    # shellcheck disable=SC1090
+    . "$timeout_funcs_file"
+    rm -f "$timeout_funcs_file"
+    timeout() { portable_timeout "$@"; }
 }
 
 run_debug_smoke() {
@@ -33,6 +44,7 @@ run_debug_smoke() {
         printf 'Network playback smoke requires curl-impersonate for AniDB. Set ANI_CLI_ANIDB_CURL.\n' >&2
         return 1
     }
+    use_timeout_fallback
 
     for provider_case in 'jkanime:JKAnime' 'animeav1:AnimeAV1' 'anidb:AniDB' 'animex:AnimeX'; do
         provider="${provider_case%%:*}"
@@ -745,6 +757,9 @@ run_main_menu_smoke() {
         printf '%s\n' "$media_type_entries" | awk -F '\t' '$2 == "movie" && $3 == "Películas" { found=1 } END { exit !found }'
         printf '%s\n' "$media_type_entries" | awk -F '\t' '$2 == "series" && $3 == "Series" { found=1 } END { exit !found }'
         printf '%s\n' "$media_type_entries" | awk -F '\t' '$2 == "dorama" && $3 == "Doramas" { found=1 } END { exit !found }'
+        printf '%s\n' "$media_type_entries" | awk -F '\t' '$2 == "all" && $3 ~ /^Todo / { found=1 } END { exit !found }'
+        [ "$(normalize_media_kind todo)" = all ]
+        [ "$(normalize_media_kind ALL)" = all ]
         printf '%s\n' "$menu_entries" | awk -F '\t' '$1 == 2 && $2 == "history" && $3 == "Continuar viendo" { found=1 } END { exit !found }'
         fzf() {
             printf '%s\n' 'yani neko' '' 'Escribe el titulo y presiona Enter'
@@ -905,7 +920,7 @@ run_windows_compat_smoke() {
         ANI_CLI_STATE_NAME=ani-cli-mx LOCALAPPDATA="$local_app_data_env" \
         ANI_CLI_PLAYER=debug ./ani-cli-mx-core -V)"
 
-    [ "$version_output" = "3.0.6" ]
+    [ "$version_output" = "3.1.0" ]
     [ -f "$local_app_data/ani-cli-mx/ani-hsts" ]
     grep -q 'GIT_INSTALL_ROOT' ani-cli-mx.cmd
     grep -q 'ANI_CLI_PACKAGE_MANAGER=scoop' ani-cli-mx.cmd
@@ -1163,6 +1178,25 @@ run_pelisplus_provider_smoke() {
         dorama_results="$(search_pelisplus 'belleza+verdadera' dorama)"
         printf '%s\n' "$dorama_results" | grep -q '^pelisplus:dorama:belleza-verdadera'
 
+        # The combined search keeps movies and series without fetching one
+        # detail page per series to classify doramas.
+        pelisplus_detail_is_dorama() { exit 1; }
+        all_results="$(search_pelisplus 'interstellar' all)"
+        printf '%s\n' "$all_results" | grep -q '^pelisplus:movie:interstellar	'
+        printf '%s\n' "$all_results" | grep -q '^pelisplus:series:belleza-verdadera	'
+        case "$all_results" in *one-piece*) exit 1 ;; esac
+        pelisplus_search_request() {
+            printf '%s\n' '<a href="https://pelisplushd.test/pelicula/toriko" data-title="VER Toriko &amp; One Piece &#039;Z&#039; Online Gratis HD"></a>'
+        }
+        [ "$(search_pelisplus toriko movie | cut -f2)" = "Toriko & One Piece 'Z'" ]
+
+        search_anime() { printf 'animeav1:one-piece\tOne Piece\tOne Piece [AnimeAV1]\n'; }
+        search_pelisplus() { printf 'pelisplus:series:one-piece-live\tOne Piece (2023)\tOne Piece (2023) [PelisPlusHD · serie]\n'; }
+        combined_results="$(search_all_media 'one piece' 'one+piece')"
+        [ "$(printf '%s\n' "$combined_results" | sed -n '1p' | cut -f1)" = 'animeav1:one-piece' ]
+        [ "$(printf '%s\n' "$combined_results" | sed -n '2p' | cut -f1)" = 'pelisplus:series:one-piece-live' ]
+        [ "$(printf '%s\n' "$combined_results" | wc -l | tr -d '[:space:]')" -eq 2 ]
+
         packed_fixture="eval(function(p,a,c,k,e,d){}('b a',36,12,'||||||||||if|var'.split('|')))"
         [ "$(printf '%s\n' "$packed_fixture" | unpack_pelisplus_packer)" = 'var if' ]
 
@@ -1190,9 +1224,349 @@ run_pelisplus_provider_smoke() {
         return 1
     fi
     grep -q 'Fuente invalida: animeflv' "$tmp_dir/removed-source.out"
+    if env ANI_CLI_HIST_DIR="$tmp_dir/history" ANI_CLI_PLAYER=debug ./ani-cli-mx-core \
+        --type all --source animex "one piece" >"$tmp_dir/all-source.out" 2>&1; then
+        printf 'Combined search with --source unexpectedly succeeded.\n' >&2
+        return 1
+    fi
+    grep -q -- '--source solo se puede usar' "$tmp_dir/all-source.out"
+    grep -q 'search_all_media "$query" "$encoded_query"' ani-cli-mx-core
+    grep -q 'nth "Selecciona $(media_kind_label "$search_media_kind"): "' ani-cli-mx-core
 
     rm -rf "$tmp_dir"
     printf 'PelisPlusHD media model and P.A.C.K.E.R. handling passed.\n' >&2
+}
+
+run_bsd_text_compat_smoke() {
+    printf 'Checking BSD-compatible text processing...\n' >&2
+    tmp_dir="$(mktemp -d)"
+    funcs_file="$tmp_dir/text-functions.sh"
+    sed -n '/^normalize_romanized_text()/,/^extract_slug_season_hint()/p' ani-cli-mx-core | sed '$d' >"$funcs_file"
+    sed -n '/^normalize_mirror_name()/,/^source_mirror_is_disabled_in_list()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^search_jkanime()/,/^search_jkanime_variants()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^search_animeav1()/,/^select_animeav1_slug()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+
+    (
+        # shellcheck disable=SC1090
+        . "$funcs_file"
+        # BSD sed has no \+ in basic regular expressions; a space left in the
+        # query made the shell split "one piece" into two separate searches.
+        [ "$(printf 'one  piece\tfilm' | compact_search_query)" = 'one+piece+film' ]
+        [ "$(search_query_candidates_from_text 'one piece')" = 'one+piece' ]
+        [ "$(normalize_match_words 'One Piece: Heroines!!')" = 'one piece heroines' ]
+        [ "$(normalize_mirror_name 'Stream  Wish')" = 'stream_wish' ]
+        # A '|' delimiter inside (st|nd|rd|th) used to stop sed from
+        # compiling every season rule.
+        [ "$(extract_season_hint 'Shingeki no Kyojin Season 3')" = 3 ]
+        [ "$(extract_season_hint 'Boku no Hero Academia 7th Season')" = 7 ]
+        [ "$(extract_season_hint 'Dr. Stone 2da temporada')" = 2 ]
+        if extract_season_hint 'One Piece' >/dev/null; then
+            exit 1
+        fi
+
+        jkanime_refr=https://jkanime.test
+        animeav1_refr=https://animeav1.test
+        jkanime_request() {
+            printf '%s' '<div class="col-lg-2 col-md-6 col-sm-6"><a href="https://jkanime.net/one-piece/"><img></a><h5><a href="https://jkanime.net/one-piece/">One Piece</a></h5></div><div class="col-lg-2 col-md-6 col-sm-6"><a href="https://jkanime.net/one-piece-film-red/"><img></a><h5><a href="https://jkanime.net/one-piece-film-red/">One Piece Film: Red</a></h5></div>'
+        }
+        jkanime_results="$(search_jkanime one+piece)"
+        [ "$(printf '%s\n' "$jkanime_results" | sed -n '1p')" = 'one-piece	One Piece' ]
+        [ "$(printf '%s\n' "$jkanime_results" | sed -n '2p')" = 'one-piece-film-red	One Piece Film: Red' ]
+
+        animeav1_request() {
+            printf '%s' '<article class="group/item"><h3 class="title">One Piece</h3><a href="/media/one-piece"></a></article><article class="group/item"><h3 class="title">One Piece Film: Red</h3><a href="/media/one-piece-film-red"></a></article>'
+        }
+        animeav1_results="$(search_animeav1 one+piece)"
+        [ "$(printf '%s\n' "$animeav1_results" | sed -n '1p')" = 'one-piece	One Piece' ]
+        [ "$(printf '%s\n' "$animeav1_results" | sed -n '2p')" = 'one-piece-film-red	One Piece Film: Red' ]
+    )
+
+    rm -rf "$tmp_dir"
+    printf 'BSD-compatible text processing passed.\n' >&2
+}
+
+run_portable_timeout_smoke() {
+    printf 'Checking the portable timeout fallback...\n' >&2
+    tmp_dir="$(mktemp -d)"
+    funcs_file="$tmp_dir/timeout-functions.sh"
+    sed -n '/^portable_timeout()/,/^install_download_dependencies()/p' ani-cli-mx-core | sed '$d' >"$funcs_file"
+
+    (
+        # shellcheck disable=SC1090
+        . "$funcs_file"
+        [ "$(portable_timeout 5s sh -c 'printf fast')" = fast ]
+        if portable_timeout 5 sh -c 'exit 3'; then
+            exit 1
+        else
+            [ "$?" -eq 3 ]
+        fi
+        started_at="$(date +%s)"
+        if slow_output="$(portable_timeout 1s sh -c 'printf slow; exec sleep 5')"; then
+            exit 1
+        else
+            [ "$?" -eq 124 ]
+        fi
+        [ "$slow_output" = slow ]
+        [ "$(($(date +%s) - started_at))" -lt 4 ]
+    )
+
+    grep -q 'timeout() { portable_timeout "$@"; }' ani-cli-mx-core
+    rm -rf "$tmp_dir"
+    printf 'Portable timeout fallback passed.\n' >&2
+}
+
+run_macos_player_smoke() {
+    printf 'Checking macOS player selection...\n' >&2
+    tmp_dir="$(mktemp -d)"
+    funcs_file="$tmp_dir/player-functions.sh"
+    sed -n '/^macos_install_hint()/,/^# checks if dependencies are present/p' ani-cli-mx-core | sed '$d' >"$funcs_file"
+    sed -n '/^where_mpv()/,/^# TERMINAL PLAYBACK/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^mktemp_lua()/,/^create_mpv_session_files()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    mkdir -p "$tmp_dir/bin" "$tmp_dir/empty" "$tmp_dir/home/Applications/mpv.app/Contents/MacOS"
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$tmp_dir/bin/mpv"
+    cp "$tmp_dir/bin/mpv" "$tmp_dir/home/Applications/mpv.app/Contents/MacOS/mpv"
+    chmod +x "$tmp_dir/bin/mpv" "$tmp_dir/home/Applications/mpv.app/Contents/MacOS/mpv"
+
+    (
+        # shellcheck disable=SC1090
+        . "$funcs_file"
+        first_script="$(mktemp_lua "$tmp_dir/window-state.XXXXXX")"
+        second_script="$(mktemp_lua "$tmp_dir/window-state.XXXXXX")"
+        [ "$first_script" != "$second_script" ]
+        case "$first_script:$second_script" in *.lua:*.lua) : ;; *) exit 1 ;; esac
+        [ -f "$first_script" ] && [ -f "$second_script" ]
+        [ ! -e "$tmp_dir/window-state.XXXXXX.lua" ]
+
+        [ "$(macos_install_hint mpv)" = 'brew install mpv' ]
+        mkdir -p "$tmp_dir/home/Applications/VLC.app/Contents/MacOS"
+        cp "$tmp_dir/bin/mpv" "$tmp_dir/home/Applications/VLC.app/Contents/MacOS/VLC"
+        case "$(HOME="$tmp_dir/home" PATH="$tmp_dir/empty" macos_player_path vlc)" in
+            */VLC.app/Contents/MacOS/VLC) : ;;
+            *) exit 1 ;;
+        esac
+        [ "$(HOME="$tmp_dir/home" PATH="$tmp_dir/empty" macos_player_path debug)" = debug ]
+        [ "$(HOME="$tmp_dir/home" PATH="$tmp_dir/bin:$tmp_dir/empty" macos_player_path 'mpv --vo=gpu')" = 'mpv --vo=gpu' ]
+        rm -rf "$tmp_dir/home/Applications/VLC.app"
+        [ "$(macos_install_hint aria2c)" = 'brew install aria2' ]
+        [ "$(macos_install_hint /Applications/IINA.app/Contents/MacOS/iina-cli)" = 'brew install --cask iina' ]
+
+        is_macos() { return 0; }
+        HOME="$tmp_dir/home"
+        [ "$(PATH="$tmp_dir/bin:$tmp_dir/empty" where_macos_player)" = mpv ]
+        [ "$(PATH="$tmp_dir/empty" where_macos_player)" = "$tmp_dir/home/Applications/mpv.app/Contents/MacOS/mpv" ]
+        mkdir -p "$tmp_dir/home/Applications/IINA.app/Contents/MacOS"
+        mv "$tmp_dir/home/Applications/mpv.app/Contents/MacOS/mpv" \
+            "$tmp_dir/home/Applications/IINA.app/Contents/MacOS/iina-cli"
+        rm -rf "$tmp_dir/home/Applications/mpv.app"
+        if [ ! -x /Applications/mpv.app/Contents/MacOS/mpv ]; then
+            case "$(PATH="$tmp_dir/empty" where_macos_player)" in
+                */IINA.app/Contents/MacOS/iina-cli) : ;;
+                *) exit 1 ;;
+            esac
+            rm -rf "$tmp_dir/home/Applications"
+            if [ ! -x /Applications/IINA.app/Contents/MacOS/iina-cli ] &&
+                [ ! -x /Applications/VLC.app/Contents/MacOS/VLC ]; then
+                [ "$(PATH="$tmp_dir/empty" where_macos_player)" = mpv ]
+            fi
+        fi
+    )
+
+    grep -q 'Darwin\*) player_function="$(macos_player_path "${ANI_CLI_PLAYER:-$(where_macos_player)}")"' ani-cli-mx-core
+    rm -rf "$tmp_dir"
+    printf 'macOS player selection passed.\n' >&2
+}
+
+run_launcher_symlink_smoke() {
+    tmp_dir="$(mktemp -d)"
+    mkdir -p "$tmp_dir/bin" "$tmp_dir/history"
+    ln -s "$repo_dir/ani-cli-mx" "$tmp_dir/bin/ani-cli-mx" 2>/dev/null || true
+    # Git Bash may copy instead of linking; only a real symlink exercises
+    # the launcher's resolution.
+    if [ -L "$tmp_dir/bin/ani-cli-mx" ]; then
+        expected_version="$(sed -n 's/^version_number="\(.*\)"$/\1/p' ani-cli-mx-core)"
+        linked_version="$(env ANI_CLI_HIST_DIR="$tmp_dir/history" ANI_CLI_PLAYER=debug "$tmp_dir/bin/ani-cli-mx" -V)"
+        [ "$linked_version" = "$expected_version" ]
+    fi
+    rm -rf "$tmp_dir"
+}
+
+run_terminal_playback_smoke() {
+    printf 'Checking terminal playback selection...\n' >&2
+    tmp_dir="$(mktemp -d)"
+    funcs_file="$tmp_dir/terminal-functions.sh"
+    sed -n '/^# TERMINAL PLAYBACK/,/^# SCRAPING/p' ani-cli-mx-core >"$funcs_file"
+    sed -n '/^create_mpv_end_reason_script()/,/^create_mpv_window_state_files()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^prepare_mpv_end_reason_flag()/,/^prepare_mpv_window_state_flags()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^set_current_episode()/,/^toggle_close_previous_from_menu()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+
+    (
+        # shellcheck disable=SC1090
+        . "$funcs_file"
+        unset TERM_PROGRAM KITTY_WINDOW_ID TMUX STY COLORTERM
+        player_function=mpv
+        terminal_video_choice=auto
+        mpv_has_video_output() { [ "$1" = kitty ]; }
+        TERM=xterm-kitty
+        [ "$(terminal_video_output)" = kitty ]
+        TERM=xterm-256color
+        TERM_PROGRAM=ghostty
+        [ "$(terminal_video_output)" = kitty ]
+        TERM_PROGRAM=WezTerm
+        [ "$(terminal_video_output)" = kitty ]
+        TERM_PROGRAM=Apple_Terminal
+        [ "$(terminal_video_output)" = tct ]
+        KITTY_WINDOW_ID=1
+        [ "$(terminal_video_output)" = kitty ]
+        mpv_has_video_output() { return 1; }
+        [ "$(terminal_video_output)" = tct ]
+        terminal_video_choice=kitty
+        [ "$(terminal_video_output)" = kitty ]
+        unset KITTY_WINDOW_ID
+
+        unset SSH_CONNECTION SSH_CLIENT SSH_TTY
+        TERM_PROGRAM=ghostty
+        [ "$(terminal_video_flags kitty)" = '--vo=kitty --profile=sw-fast --really-quiet' ]
+        TERM=xterm-kitty
+        [ "$(terminal_video_flags kitty)" = '--vo=kitty --profile=sw-fast --really-quiet --vo-kitty-use-shm=yes' ]
+        TMUX=/tmp/tmux-test
+        [ "$(terminal_video_flags kitty)" = '--vo=kitty --profile=sw-fast --really-quiet --vo-kitty-use-shm=yes --vo-kitty-auto-multiplexer-passthrough=yes' ]
+        unset TMUX
+        SSH_CONNECTION='192.0.2.1 50000 192.0.2.2 22'
+        [ "$(terminal_video_flags kitty)" = '--vo=kitty --profile=sw-fast --really-quiet' ]
+        unset SSH_CONNECTION
+        TERM=xterm-256color
+        [ "$(terminal_video_flags tct)" = '--vo=tct --profile=sw-fast --really-quiet --vo-tct-256=yes' ]
+        COLORTERM=truecolor
+        [ "$(terminal_video_flags tct)" = '--vo=tct --profile=sw-fast --really-quiet' ]
+
+        # IINA and other window-only players switch to mpv attached to the terminal.
+        is_macos() { return 0; }
+        where_macos_player() { printf '%s' /Applications/IINA.app/Contents/MacOS/iina-cli; }
+        terminal_video_choice=tct
+        player_function=/Applications/IINA.app/Contents/MacOS/iina-cli
+        no_detach=0
+        prepare_terminal_playback
+        [ "$player_function" = mpv ]
+        [ "$probe_player_function" = mpv ]
+        [ "$no_detach" = 1 ]
+        [ "$terminal_vo_flags" = '--vo=tct --profile=sw-fast --really-quiet' ]
+
+        # Attached playback continues only after a natural end of file.
+        mpv_end_reason_file="$tmp_dir/end-reason"
+        mpv_end_reason_script="$tmp_dir/end-reason.lua"
+        if command -v cygpath >/dev/null 2>&1; then
+            mpv_end_reason_player_file="$(cygpath -m "$mpv_end_reason_file")"
+            mpv_end_reason_player_script="$(cygpath -m "$mpv_end_reason_script")"
+        else
+            mpv_end_reason_player_file="$mpv_end_reason_file"
+            mpv_end_reason_player_script="$mpv_end_reason_script"
+        fi
+        create_mpv_end_reason_script
+        grep -q 'mp.register_event("end-file"' "$mpv_end_reason_script"
+        prepare_mpv_end_reason_flag
+        [ "$mpv_end_reason_flag" = "--script=$mpv_end_reason_player_script" ]
+        [ ! -s "$mpv_end_reason_file" ]
+        if command -v mpv >/dev/null 2>&1; then
+            mpv --no-config --audio=no --vo=null --really-quiet --script="$mpv_end_reason_player_script" \
+                'av://lavfi:testsrc=duration=0.5:size=64x36:rate=10' </dev/null >/dev/null 2>&1
+            attached_playback_reached_end
+        fi
+
+        continuous_state_file="$tmp_dir/continuous-state"
+        current_episode_file="$tmp_dir/current-episode"
+        exit_after_play=0
+        media_kind=anime
+        ep_list='1
+2'
+        ep_no=1
+        printf '%s\n' 1 >"$continuous_state_file"
+        printf '%s\n' eof >"$mpv_end_reason_file"
+        attached_continuous_next_episode 2>/dev/null
+        [ "$ep_no" = 2 ]
+        # The last episode has no successor.
+        if attached_continuous_next_episode 2>/dev/null; then exit 1; fi
+        [ "$ep_no" = 2 ]
+        ep_no=1
+        printf '%s\n' quit >"$mpv_end_reason_file"
+        if attached_continuous_next_episode 2>/dev/null; then exit 1; fi
+        printf '%s\n' eof >"$mpv_end_reason_file"
+        media_kind=movie
+        if attached_continuous_next_episode 2>/dev/null; then exit 1; fi
+        media_kind=anime
+        no_detach=0
+        if attached_continuous_next_episode 2>/dev/null; then exit 1; fi
+        [ "$ep_no" = 1 ]
+    )
+
+    [ "$(grep -c 'while attached_continuous_next_episode; do' ani-cli-mx-core)" -eq 2 ]
+    grep -q '\$player_function \$skip_flag \$terminal_vo_flags \$mpv_end_reason_flag' ani-cli-mx-core
+    rm -rf "$tmp_dir"
+    printf 'Terminal playback selection passed.\n' >&2
+}
+
+run_real_mpv_probe_smoke() {
+    command -v mpv >/dev/null 2>&1 || {
+        printf 'Real mpv probe skipped because mpv is unavailable.\n' >&2
+        return 0
+    }
+    printf 'Checking a real mpv frame probe...\n' >&2
+    tmp_dir="$(mktemp -d)"
+    funcs_file="$tmp_dir/probe-functions.sh"
+    sed -n '/^portable_timeout()/,/^install_download_dependencies()/p' ani-cli-mx-core | sed '$d' >"$funcs_file"
+    sed -n '/^run_mpv_probe()/,/^filter_playable_links()/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+    sed -n '/^# setup$/,/^agent=/p' ani-cli-mx-core | sed '$d' >>"$funcs_file"
+
+    (
+        # shellcheck disable=SC1090
+        . "$funcs_file"
+        debug_mode=0
+        player_function=mpv
+        probe_player_function=mpv
+        probe_timeout=20
+        # Without timeout(1) every probe used to exit 127 and reject the stream.
+        probe_link_with_mpv 'av://lavfi:testsrc=duration=1:size=64x36:rate=10' '' ''
+        if probe_link_with_mpv 'av://lavfi:nonexistentfilter' '' ''; then
+            exit 1
+        fi
+    )
+
+    rm -rf "$tmp_dir"
+    printf 'Real mpv frame probe passed.\n' >&2
+}
+
+run_darwin_player_default_smoke() {
+    tmp_dir="$(mktemp -d)"
+    mkdir -p "$tmp_dir/bin" "$tmp_dir/history"
+    printf '%s\n' '#!/bin/sh' 'case "${1:-}" in -s) echo Darwin ;; *) echo "Darwin test-host 24.6.0 Darwin Kernel Version 24.6.0 arm64" ;; esac' >"$tmp_dir/bin/uname"
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$tmp_dir/bin/mpv"
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$tmp_dir/bin/fzf"
+    printf '%s\n' '#!/bin/sh' 'printf "curl: (6) Could not resolve host\n" >&2' 'exit 6' >"$tmp_dir/bin/curl"
+    chmod +x "$tmp_dir/bin/uname" "$tmp_dir/bin/mpv" "$tmp_dir/bin/fzf" "$tmp_dir/bin/curl"
+
+    # macOS picks mpv instead of dying on a missing IINA before searching.
+    if env PATH="$tmp_dir/bin:$PATH" HOME="$tmp_dir" ANI_CLI_HIST_DIR="$tmp_dir/history" \
+        ./ani-cli-mx-core --type anime "one piece" >"$tmp_dir/darwin.out" 2>&1; then
+        printf 'The simulated network failure unexpectedly succeeded.\n' >&2
+        return 1
+    fi
+    if grep -qi 'iina' "$tmp_dir/darwin.out"; then
+        cat "$tmp_dir/darwin.out" >&2
+        return 1
+    fi
+    grep -q 'No fue posible consultar las fuentes' "$tmp_dir/darwin.out"
+
+    rm "$tmp_dir/bin/mpv"
+    if env PATH="$tmp_dir/bin:$PATH" HOME="$tmp_dir" ANI_CLI_HIST_DIR="$tmp_dir/history" \
+        ./ani-cli-mx-core --type anime "one piece" >"$tmp_dir/no-player.out" 2>&1; then
+        return 1
+    fi
+    if command -v mpv >/dev/null 2>&1 || [ -e /Applications/IINA.app ] || [ -e /Applications/VLC.app ] ||
+        [ -e /Applications/mpv.app ]; then
+        :
+    else
+        grep -q 'brew install mpv' "$tmp_dir/no-player.out"
+    fi
+    rm -rf "$tmp_dir"
 }
 
 case "${1:-}" in
@@ -1218,6 +1592,13 @@ case "${1:-}" in
         run_anidb_provider_smoke
         run_fast_link_selection_smoke
         run_pelisplus_provider_smoke
+        run_bsd_text_compat_smoke
+        run_portable_timeout_smoke
+        run_macos_player_smoke
+        run_launcher_symlink_smoke
+        run_terminal_playback_smoke
+        run_real_mpv_probe_smoke
+        run_darwin_player_default_smoke
         run_debug_smoke
         ;;
     "" | --syntax)
@@ -1242,6 +1623,13 @@ case "${1:-}" in
         run_anidb_provider_smoke
         run_fast_link_selection_smoke
         run_pelisplus_provider_smoke
+        run_bsd_text_compat_smoke
+        run_portable_timeout_smoke
+        run_macos_player_smoke
+        run_launcher_symlink_smoke
+        run_terminal_playback_smoke
+        run_real_mpv_probe_smoke
+        run_darwin_player_default_smoke
         ;;
     *)
         printf 'Usage: %s [--syntax|--network]\n' "$0" >&2

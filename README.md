@@ -16,14 +16,25 @@ used for anime.
 
 Version 3.0 adds a single `Buscar` entry to the home menu. It opens the
 `Anime`, `Películas`, `Series`, and `Doramas` submenu, and each choice opens its
-own search input. Direct searches must identify the content type:
+own search input. Version 3.1 adds `Todo`, which searches anime, películas,
+series, and doramas at once and lists them in one selector. Direct searches
+must identify the content type:
 
 ```sh
 ani-cli-mx --type anime "blue lock"
 ani-cli-mx --type movie interstellar
 ani-cli-mx --type series -e s1e1 "mythic quest"
 ani-cli-mx --type dorama -e s1e1 "belleza verdadera"
+ani-cli-mx --type all "one piece"
 ```
+
+The combined search runs the anime providers and PelisPlusHD in parallel.
+PelisPlusHD doramas appear as series there, because classifying them would
+require one extra request per result.
+
+Version 3.1 also runs on macOS with the stock BSD tools and can play video
+inside the terminal with `--terminal`; see the macOS install section and
+[Usage](#usage).
 
 Use `--debug` to report a provider problem. It prints the resolved links,
 referrers, source, language, and selected URL without opening a player:
@@ -180,6 +191,47 @@ prompt.
 </details>
 
 <details>
+<summary>macOS</summary>
+
+Command after install: `ani-cli-mx`
+
+The stock macOS tools (BSD `sed`, `grep`, `awk`, LibreSSL, and Bash 3.2 as
+`/bin/sh`) are supported; GNU coreutils are not required.
+
+1. Install [Homebrew](https://brew.sh) if it is not already available.
+
+2. Install fzf and mpv:
+
+```sh
+brew install fzf mpv
+```
+
+Homebrew's mpv also installs yt-dlp and ffmpeg.
+
+3. Clone ani-cli-mx and link the launcher into your `PATH`:
+
+```sh
+git clone https://github.com/Gildedboy/ani-cli-mx.git ~/.local/share/ani-cli-mx
+mkdir -p ~/.local/bin
+ln -sf ~/.local/share/ani-cli-mx/ani-cli-mx ~/.local/bin/ani-cli-mx
+```
+
+The launcher follows the symlink back to the clone, so `git pull` updates the
+installed command. If `~/.local/bin` is not in your `PATH` yet, add it to zsh,
+the default macOS shell:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+exec zsh
+```
+
+mpv is the default macOS player when it is installed. IINA
+(`brew install --cask iina`) remains a fallback when mpv is absent, but the
+persistent mpv window, continuous mode, and `--terminal` playback require mpv.
+
+</details>
+
+<details>
 <summary>Run From Clone</summary>
 
 Command: `./ani-cli-mx`
@@ -197,14 +249,17 @@ cd ani-cli-mx
 
 Command after install: `ani-cli-mx`
 
+These commands work with both GNU and BSD/macOS `install`.
+
 System-wide:
 
 ```sh
 git clone https://github.com/Gildedboy/ani-cli-mx.git
 cd ani-cli-mx
-sudo install -Dm755 ani-cli-mx-core /usr/local/libexec/ani-cli-mx
-sudo install -Dm755 ani-cli-mx /usr/local/bin/ani-cli-mx
-sudo install -Dm644 ani-cli-mx.1 /usr/local/share/man/man1/ani-cli-mx.1
+sudo mkdir -p /usr/local/libexec /usr/local/bin /usr/local/share/man/man1
+sudo install -m 755 ani-cli-mx-core /usr/local/libexec/ani-cli-mx
+sudo install -m 755 ani-cli-mx /usr/local/bin/ani-cli-mx
+sudo install -m 644 ani-cli-mx.1 /usr/local/share/man/man1/ani-cli-mx.1
 ```
 
 User-local:
@@ -212,9 +267,10 @@ User-local:
 ```sh
 git clone https://github.com/Gildedboy/ani-cli-mx.git
 cd ani-cli-mx
-install -Dm755 ani-cli-mx-core "$HOME/.local/libexec/ani-cli-mx"
-install -Dm755 ani-cli-mx "$HOME/.local/bin/ani-cli-mx"
-install -Dm644 ani-cli-mx.1 "$HOME/.local/share/man/man1/ani-cli-mx.1"
+mkdir -p "$HOME/.local/libexec" "$HOME/.local/bin" "$HOME/.local/share/man/man1"
+install -m 755 ani-cli-mx-core "$HOME/.local/libexec/ani-cli-mx"
+install -m 755 ani-cli-mx "$HOME/.local/bin/ani-cli-mx"
+install -m 644 ani-cli-mx.1 "$HOME/.local/share/man/man1/ani-cli-mx.1"
 ```
 
 </details>
@@ -264,6 +320,16 @@ scoop update ani-cli-mx
 </details>
 
 <details>
+<summary>macOS</summary>
+
+```sh
+git -C ~/.local/share/ani-cli-mx pull
+brew upgrade fzf mpv
+```
+
+</details>
+
+<details>
 <summary>Manual Install</summary>
 
 For manual installs, pull the repo again and reinstall the files:
@@ -272,9 +338,9 @@ System-wide:
 
 ```sh
 git pull
-sudo install -Dm755 ani-cli-mx-core /usr/local/libexec/ani-cli-mx
-sudo install -Dm755 ani-cli-mx /usr/local/bin/ani-cli-mx
-sudo install -Dm644 ani-cli-mx.1 /usr/local/share/man/man1/ani-cli-mx.1
+sudo install -m 755 ani-cli-mx-core /usr/local/libexec/ani-cli-mx
+sudo install -m 755 ani-cli-mx /usr/local/bin/ani-cli-mx
+sudo install -m 644 ani-cli-mx.1 /usr/local/share/man/man1/ani-cli-mx.1
 hash -r
 ```
 
@@ -282,9 +348,9 @@ User-local:
 
 ```sh
 git pull
-install -Dm755 ani-cli-mx-core "$HOME/.local/libexec/ani-cli-mx"
-install -Dm755 ani-cli-mx "$HOME/.local/bin/ani-cli-mx"
-install -Dm644 ani-cli-mx.1 "$HOME/.local/share/man/man1/ani-cli-mx.1"
+install -m 755 ani-cli-mx-core "$HOME/.local/libexec/ani-cli-mx"
+install -m 755 ani-cli-mx "$HOME/.local/bin/ani-cli-mx"
+install -m 644 ani-cli-mx.1 "$HOME/.local/share/man/man1/ani-cli-mx.1"
 hash -r
 ```
 
@@ -388,6 +454,29 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\ani-cli-mx"
 </details>
 
 <details>
+<summary>macOS</summary>
+
+```sh
+rm -f ~/.local/bin/ani-cli-mx
+rm -rf ~/.local/share/ani-cli-mx
+hash -r
+```
+
+Remove fzf or mpv only if nothing else uses them:
+
+```sh
+brew uninstall fzf mpv
+```
+
+Optional history cleanup:
+
+```sh
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/ani-cli-mx"
+```
+
+</details>
+
+<details>
 <summary>Manual Install</summary>
 
 System-wide:
@@ -436,8 +525,10 @@ Platform notes:
 
 - on Windows, Git for Windows supplies Bash and the required POSIX utilities
 - on Windows, the default history directory is `%LOCALAPPDATA%\ani-cli-mx`
-- `iina` is supported as a macOS player path
-- `vlc` is supported with `--vlc`
+- on macOS, the stock BSD utilities are supported; install `fzf` and `mpv` with Homebrew
+- on macOS, mpv is the default player when installed; `iina` remains the fallback player path
+- `vlc` is supported with `--vlc`; on macOS this uses `VLC.app` when `vlc` is not on `PATH`
+- `--terminal` requires mpv; it uses kitty graphics in kitty, Ghostty, and WezTerm and colored blocks (`tct`) elsewhere
 ### Optional Dependencies
 
 - `curl-impersonate` (`curl_chrome116` or a compatible wrapper) for AniDB search and playback; AniDB currently rejects regular `curl` through Cloudflare
@@ -539,11 +630,28 @@ Start in continuous playback mode:
 ani-cli-mx -t anime --continuous "one piece"
 ```
 
+Watch inside the terminal instead of opening a player window:
+
+```sh
+ani-cli-mx --terminal
+ani-cli-mx --terminal -t anime -e 1 "one piece"
+```
+
+`--terminal` runs mpv attached to the current terminal. kitty, Ghostty, and
+WezTerm receive full-color frames through the kitty graphics protocol; other
+terminals use mpv's `tct` color-block renderer, with a 256-color fallback when
+`COLORTERM` does not advertise 24-bit color. Inside tmux, kitty graphics need
+`set -g allow-passthrough on`. Set `ANI_CLI_TERMINAL=1` to make it the default,
+or `ANI_CLI_TERMINAL_VO=kitty|tct|sixel` to force a renderer. mpv's own keys
+work as usual (`q` returns to the ani-cli-mx playback menu, `space` pauses). With
+`--continuous`, the next episode starts automatically only when the current one
+reaches its end; quitting with `q` returns to the menu.
+
 Detached interactive mpv playback reuses one player process and window for Next, Previous, Repeat, and episode selection. Each selected episode replaces the media in that window, so fullscreen, maximized state, window geometry, and volume remain unchanged naturally. Leaving the ani-cli-mx playback controls closes this managed mpv window. `--no-detach`, `--exit-after-play`, episode ranges, and `--skip` retain the separate-process behavior required by those modes.
 
 Managed mpv playback keeps contextual controls. Episodic content offers Next Episode, Previous Episode, Repeat, episode selection, and continuous mode; movies omit episodic and continuous controls and offer Repeat Movie. Search Another Content returns to the media-type submenu. Download Current Episode appears only when the resolved playback provider is JKAnime or AnimeX, the providers verified to support the current downloader. When continuous mode loads another episode, the menu header updates without provider output being written over the selector. The redundant close-previous action is hidden while one persistent mpv window is active; fallback separate-player flows retain it. For episodic content, the mpv window also provides direct controls: `Shift+N` loads the next episode, `Shift+P` loads the previous episode, `Shift+R` replays, and `Shift+A` toggles continuous mode.
 
-Running `ani-cli-mx` without a title opens a home menu with Buscar, Continue Watching, and Exit. Buscar first asks for Anime, Películas, Series, or Doramas, then opens the matching search input. Anime results remain provider-separated; the other three types are labeled PelisPlusHD. Search results and episode menus include Search Again, Back, Main Menu, and Exit actions.
+Running `ani-cli-mx` without a title opens a home menu with Buscar, Continue Watching, and Exit. Buscar first asks for Anime, Películas, Series, Doramas, or Todo, then opens the matching search input. Anime results remain provider-separated; the other three types are labeled PelisPlusHD. Search results and episode menus include Search Again, Back, Main Menu, and Exit actions.
 
 Continue Watching is provider-specific and ordered by most recently watched. It restores the media type from the stored provider-prefixed ID, including PelisPlusHD movies, series, and doramas. Selecting episodic content opens its episode list and marks the last watched episode with `*`; movies go directly to playback. In fzf, `Esc` returns one menu level and `Ctrl-C` exits the complete application. Direct title queries bypass the home menu only when `-t/--type` is present.
 
@@ -582,6 +690,13 @@ Are Ubuntu-based distros supported right now?
 
 - Yes. Add the PPA above, then install with `sudo apt install ani-cli-mx`.
 
+Is macOS supported right now?
+
+- Yes. Install `fzf` and `mpv` with Homebrew and link the launcher as shown in
+  the macOS install section. The stock BSD tools are supported, and
+  `--terminal` plays video inside kitty, Ghostty, WezTerm, or any other
+  terminal.
+
 Is Windows supported right now?
 
 - Yes. Install the official Scoop package. Git for Windows supplies Bash, but
@@ -594,6 +709,10 @@ Why `ani-cli-mx-git` instead of `ani-cli-mx` for Arch packaging?
 Can I choose a different player?
 
 - Yes. Use `--vlc` or set `ANI_CLI_PLAYER`.
+
+Can I watch inside the terminal?
+
+- Yes. Use `--terminal`, or set `ANI_CLI_TERMINAL=1`. It requires mpv.
 
 Can I change the download directory?
 

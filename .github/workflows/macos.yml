@@ -1,0 +1,31 @@
+name: macOS support checks
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ani-cli-mx
+      - ani-cli-mx-core
+      - tests/**
+      - .github/workflows/macos.yml
+  pull_request:
+    paths:
+      - ani-cli-mx
+      - ani-cli-mx-core
+      - tests/**
+      - .github/workflows/macos.yml
+
+jobs:
+  bsd-userland:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run shell and macOS compatibility tests with the stock BSD tools
+        run: ./tests/sanity.sh --syntax
+
+      - name: Run the mpv smoke tests with Homebrew mpv
+        run: |
+          brew install mpv
+          ./tests/sanity.sh --syntax
